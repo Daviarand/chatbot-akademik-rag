@@ -98,6 +98,7 @@
 
 import os
 import json
+import re
 import chromadb
 from chromadb.utils import embedding_functions
 
@@ -148,9 +149,13 @@ def build_metadata(source_name, file_name, question, item=None):
     elif "profil" in normalized_source or "profil" in normalized_file:
         metadata["subtopic"] = "profil"
 
-    if "ip" in question.lower() or "international program" in question.lower():
+    normalized_question = str(question or "").lower()
+    if (
+        re.search(r"\bip\b", normalized_question)
+        or "international program" in normalized_question
+    ):
         metadata["program_scope"] = "ip"
-    elif "reguler" in question.lower() and "ip" not in question.lower():
+    elif re.search(r"\b(?:reguler|regular)\b", normalized_question):
         metadata["program_scope"] = "regular"
 
     item = item or {}
@@ -189,7 +194,8 @@ def ingest_knowledge_base():
 
     collection = client.create_collection(
         name="akademik_uii",
-        embedding_function=embedding_func
+        embedding_function=embedding_func,
+        metadata={"hnsw:space": "cosine"}
     )
 
     documents = []

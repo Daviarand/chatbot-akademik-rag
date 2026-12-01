@@ -134,7 +134,11 @@ embedding_func = embedding_functions.SentenceTransformerEmbeddingFunction(
 try:
     collection = client_chroma.get_collection(name="akademik_uii", embedding_function=embedding_func)
 except Exception:
-    collection = client_chroma.create_collection(name="akademik_uii", embedding_function=embedding_func)
+    collection = client_chroma.create_collection(
+        name="akademik_uii",
+        embedding_function=embedding_func,
+        metadata={"hnsw:space": "cosine"},
+    )
 
 MODE_ALIASES = {
     "regular": "regular",
@@ -496,7 +500,7 @@ def redact_personal_name(text, names):
     return re.sub(r"\s+", " ", redacted_text).strip(" ,;:.!?")
 
 
-def is_contextual_follow_up(question):
+def is_contextual_follow_up(question, conversation_history=None):
     normalized_question = " ".join(str(question or "").lower().split())
     follow_up_markers = (
         "bagaimana dengan ",
@@ -515,7 +519,45 @@ def is_contextual_follow_up(question):
         "which one",
         "what does that",
     )
-    return any(marker in normalized_question for marker in follow_up_markers)
+    if any(marker in normalized_question for marker in follow_up_markers):
+        return True
+
+    if (
+        len(normalized_question.split()) > 8
+        or not isinstance(conversation_history, list)
+    ):
+        return False
+
+    previous_message = next(
+        (
+            message
+            for message in reversed(conversation_history)
+            if isinstance(message, dict)
+        ),
+        None,
+    )
+    if not previous_message or previous_message.get("role") != "assistant":
+        return False
+
+    previous_answer = str(previous_message.get("content", "")).lower()
+    clarification_markers = (
+        "could you",
+        "please provide",
+        "please tell",
+        "which semester",
+        "which cohort",
+        "what semester",
+        "what year",
+        "angkatan",
+        "semester",
+        "cohort",
+        "academic year",
+        "kelas",
+        "periode",
+    )
+    return "?" in previous_answer and any(
+        marker in previous_answer for marker in clarification_markers
+    )
 
 
 def build_glossary_prompt(mode):
@@ -668,7 +710,11 @@ def chat():
             response_body["greeting"] = greeting
         return jsonify(response_body)
 
-    contextual_history = conversation_history[-6:] if is_contextual_follow_up(user_query) else []
+    contextual_history = (
+        conversation_history[-6:]
+        if is_contextual_follow_up(user_query, conversation_history)
+        else []
+    )
     sanitized_history = []
     for message in contextual_history:
         if not isinstance(message, dict):

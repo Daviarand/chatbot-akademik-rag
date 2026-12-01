@@ -180,5 +180,66 @@ class SessionIdentityTests(unittest.TestCase):
         )
 
 
+class ConversationFollowUpTests(unittest.TestCase):
+    def setUp(self):
+        self.client = chatbot.app.test_client()
+
+    @patch.object(chatbot, "get_groq_response", return_value="Berikut informasinya.")
+    @patch.object(
+        chatbot.collection,
+        "query",
+        return_value={
+            "documents": [["Informasi paket semester 5 angkatan 2024."]],
+            "metadatas": [[{"file": "guide.json"}]],
+        },
+    )
+    def test_short_clarification_reply_uses_the_previous_question(
+        self, retrieve, generate
+    ):
+        response = self.client.post(
+            "/chat",
+            json={
+                "query": "Angkatan 2024",
+                "mode": "regular",
+                "conversation_history": [
+                    {"role": "user", "content": "Apa paket mata kuliah semester 5?"},
+                    {
+                        "role": "assistant",
+                        "content": "Mahasiswa angkatan berapa yang Anda maksud?",
+                    },
+                ],
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        retrieval_query = retrieve.call_args.kwargs["query_texts"][0]
+        self.assertIn("Apa paket mata kuliah semester 5", retrieval_query)
+        self.assertIn("Angkatan 2024", retrieval_query)
+        self.assertEqual(
+            generate.call_args.args[2],
+            [
+                {"role": "user", "content": "Apa paket mata kuliah semester 5"},
+                {
+                    "role": "assistant",
+                    "content": "Mahasiswa angkatan berapa yang Anda maksud",
+                },
+            ],
+        )
+
+    def test_unrelated_short_reply_does_not_reuse_history(self):
+        self.assertFalse(
+            chatbot.is_contextual_follow_up(
+                "Angkatan 2024",
+                [
+                    {"role": "user", "content": "Apa itu Key-In?"},
+                    {
+                        "role": "assistant",
+                        "content": "Key-In adalah proses pendaftaran mata kuliah.",
+                    },
+                ],
+            )
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
