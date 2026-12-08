@@ -1,109 +1,7 @@
-# import os
-# import chromadb
-# from chromadb.utils import embedding_functions
-# from flask import Flask, request, jsonify
-# from flask_cors import CORS
-# from dotenv import load_dotenv
-# from groq import Groq # Import Groq sebagai pengganti Gemini
-
-# # Konfigurasi Path
-# BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-# CHROMA_DATA_PATH = os.path.join(BASE_DIR, "chroma_db")
-
-# # Load variabel dari file .env
-# load_dotenv()
-
-# print(f"DEBUG: Key yang terbaca adalah: {os.getenv('GROQ_API_KEY')}")
-
-# # Inisialisasi Client Groq
-# client_groq = Groq(api_key=os.getenv("GROQ_API_KEY"))
-
-# app = Flask(__name__)
-# CORS(app)
-
-# # Inisialisasi ChromaDB (Tetap sama seperti sebelumnya)
-# client_chroma = chromadb.PersistentClient(path=CHROMA_DATA_PATH)
-# embedding_func = embedding_functions.SentenceTransformerEmbeddingFunction(model_name="all-MiniLM-L6-v2")
-# collection = client_chroma.get_collection(name="akademik_uii", embedding_function=embedding_func)
-
-# def get_groq_response(question, context):
-#     # Menggunakan model Llama 3.1 8B yang sangat cepat dan gratis
-#     chat_completion = client_groq.chat.completions.create(
-#         messages=[
-#             {
-#                 "role": "system",
-#                 "content": f"""Anda adalah asisten akademik untuk Program Studi Informatika, Universitas Islam Indonesia (UII).
-#                 Gunakan potongan dokumen berikut untuk menjawab pertanyaan mahasiswa.
-#                 Jika jawaban tidak ada dalam dokumen, katakan bahwa Anda tidak memiliki informasi tersebut dalam pedoman resmi dan sarankan untuk menghubungi staf prodi.
-                
-#                 ATURAN:
-#                 1. Jawaban harus ramah, profesional, dan akurat.
-#                 2. HANYA gunakan informasi dari konteks di bawah ini.
-#                 3. Jangan mengarang informasi.
-                
-#                 KONTEKS DOKUMEN:
-#                 {context}"""
-#             },
-#             {
-#                 "role": "user",
-#                 "content": question,
-#             }
-#         ],
-#         model="llama-3.1-8b-instant",
-#         temperature=0.2, # Rendah agar jawaban lebih konsisten dan tidak mengarang
-#     )
-#     return chat_completion.choices[0].message.content
-
-# @app.route('/chat', methods=['POST'])
-# def chat():
-#     data = request.json
-#     user_query = data.get("query", "")
-    
-#     if not user_query:
-#         return jsonify({"error": "Query tidak boleh kosong"}), 400
-    
-#     # 1. Retrieval: Cari dokumen relevan di ChromaDB (Semantic Similarity)
-#     results = collection.query(
-#         query_texts=[user_query],
-#         n_results=3
-#     )
-    
-#     # Gabungkan hasil pencarian menjadi satu konteks
-#     context = "\n\n".join(results['documents'][0])
-    
-#     # 2. Generation: Kirim ke Groq API
-#     try:
-#         answer = get_groq_response(user_query, context)
-#         return jsonify({
-#             "answer": answer,
-#             "sources": results['metadatas'][0]
-#         })
-#     except Exception as e:
-#         print(f"ERROR TERDETEKSI: {str(e)}")
-#         return jsonify({"error": str(e)}), 500
-
-# if __name__ == "__main__":
-#     app.run(host='0.0.0.0', port=5000, debug=True)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 import os
 import re
+import time
+import uuid
 import chromadb
 from chromadb.utils import embedding_functions
 from flask import Flask, request, jsonify
@@ -121,6 +19,13 @@ load_dotenv()
 # Inisialisasi Client Groq
 client_groq = Groq(api_key=os.getenv("GROQ_API_KEY"))
 GROQ_MODEL = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
+EVAL_MODE = os.getenv("EVAL_MODE", "0") == "1"
+EVAL_SERVER_INSTANCE_ID = uuid.uuid4().hex
+EVAL_MODELS = {
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-20b",
+    "openai/gpt-oss-120b",
+}
 
 app = Flask(__name__)
 CORS(app)
@@ -310,6 +215,7 @@ def resolve_course_package(question, mode):
         return {"answer": answer, "sources": []}
 
     metadata = metadatas[0]
+    record_ids = results.get("ids") or []
     answer_field = "answer_ip" if normalize_mode(mode) == "ip" else "answer_regular"
     answer = metadata.get(answer_field)
     if not isinstance(answer, str) or not answer.strip():
@@ -323,7 +229,13 @@ def resolve_course_package(question, mode):
         for key in ("source", "file", "question")
         if metadata.get(key)
     }
-    return {"answer": answer, "sources": [source]}
+    response = {"answer": answer, "sources": [source]}
+    response["_eval_retrieved"] = [{
+        "id": record_ids[0] if record_ids else None,
+        "metadata": metadata,
+        "distance": None,
+    }]
+    return response
 
 
 PERSONAL_RECORD_TERMS = (
@@ -580,7 +492,14 @@ def expand_query_with_glossary(query, mode):
     return f"{query} {' '.join(glossary_terms)}"
 
 
-def get_groq_response(question, context, conversation_history, mode="regular"):
+def get_groq_response(
+    question,
+    context,
+    conversation_history,
+    mode="regular",
+    model=None,
+    return_metadata=False,
+):
     normalized_mode = normalize_mode(mode)
     mode_config = MODE_GUIDES.get(normalized_mode, MODE_GUIDES["regular"])
     history_messages = []
@@ -642,24 +561,115 @@ KONTEKS DOKUMEN:
             *history_messages,
             {"role": "user", "content": question}
         ],
-        model=GROQ_MODEL,
+        model=model or GROQ_MODEL,
         temperature=0.2,
     )
-    return chat_completion.choices[0].message.content
+    answer = chat_completion.choices[0].message.content
+    if not return_metadata:
+        return answer
+
+    choice = chat_completion.choices[0]
+    usage = getattr(chat_completion, "usage", None)
+    usage_data = None
+    if usage is not None:
+        usage_data = {
+            key: getattr(usage, key, None)
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+            if getattr(usage, key, None) is not None
+        }
+
+    return answer, {
+        "usage": usage_data,
+        "finish_reason": getattr(choice, "finish_reason", None),
+    }
 
 
 @app.route('/chat', methods=['POST'])
 def chat():
+    request_started = time.perf_counter()
     data = request.get_json(silent=True) or {}
     user_query = data.get("query", "")
     conversation_history = data.get("conversation_history", [])
     mode = normalize_mode(data.get("mode"))
 
+    model_used = GROQ_MODEL
+    no_retrieval = False
+    evaluation_error = None
+    if EVAL_MODE:
+        requested_model = data.get("model")
+        if requested_model is not None and not (
+            isinstance(requested_model, str) and not requested_model.strip()
+        ):
+            if not isinstance(requested_model, str) or requested_model not in EVAL_MODELS:
+                evaluation_error = "Model is not allowed in evaluation mode"
+            else:
+                model_used = requested_model
+        if model_used not in EVAL_MODELS:
+            evaluation_error = "Configured GROQ_MODEL is not in the evaluation allowlist"
+
+        no_retrieval_value = data.get("no_retrieval", False)
+        if not isinstance(no_retrieval_value, bool):
+            evaluation_error = "no_retrieval must be a boolean"
+        else:
+            no_retrieval = no_retrieval_value
+
+    def evaluation_response(
+        body,
+        path,
+        status=200,
+        results=None,
+        retrieved=None,
+        retrieval_ms=0.0,
+        llm_ms=None,
+        llm_metadata=None,
+    ):
+        if EVAL_MODE:
+            result_ids = (results or {}).get("ids") or [[]]
+            result_metadatas = (results or {}).get("metadatas") or [[]]
+            result_distances = (results or {}).get("distances") or [[]]
+            retrieved_documents = retrieved or []
+            if retrieved is None:
+                for index, document_id in enumerate(result_ids[0]):
+                    retrieved_documents.append({
+                        "id": document_id,
+                        "metadata": (
+                            result_metadatas[0][index]
+                            if index < len(result_metadatas[0])
+                            else None
+                        ),
+                        "distance": (
+                            result_distances[0][index]
+                            if index < len(result_distances[0])
+                            else None
+                        ),
+                    })
+            llm_metadata = llm_metadata or {}
+            body["eval_meta"] = {
+                "path": path,
+                "server_instance_id": EVAL_SERVER_INSTANCE_ID,
+                "model_used": model_used,
+                "retrieved": retrieved_documents,
+                "retrieval_ms": round(retrieval_ms, 3),
+                "llm_ms": round(llm_ms, 3) if llm_ms is not None else None,
+                "total_server_ms": round(
+                    (time.perf_counter() - request_started) * 1000,
+                    3,
+                ),
+                "usage": llm_metadata.get("usage"),
+                "finish_reason": llm_metadata.get("finish_reason"),
+                "no_retrieval": no_retrieval,
+            }
+        response = jsonify(body)
+        return response if status == 200 else (response, status)
+
+    if evaluation_error:
+        return evaluation_response({"error": evaluation_error}, "llm", 400)
+
     if not isinstance(conversation_history, list):
         conversation_history = []
 
     if not user_query:
-        return jsonify({"error": "Query tidak boleh kosong"}), 400
+        return evaluation_response({"error": "Query tidak boleh kosong"}, "llm", 400)
 
     identified_context, identified_name = identify_user(user_query)
     session_context = _validated_session_context(data.get("session_context")) or {}
@@ -692,15 +702,27 @@ def chat():
         }
         if greeting:
             response_body["greeting"] = greeting
-        return jsonify(response_body)
+        return evaluation_response(response_body, "guard")
 
-    try:
-        course_package_response = resolve_course_package(user_query, mode)
-    except Exception as e:
-        app.logger.exception("Failed to resolve the requested course package")
-        return jsonify({"error": str(e)}), 500
+    retrieval_ms = 0.0
+    results = None
+    course_package_response = None
+    if not no_retrieval:
+        try:
+            package_lookup_started = time.perf_counter()
+            course_package_response = resolve_course_package(user_query, mode)
+            retrieval_ms = (time.perf_counter() - package_lookup_started) * 1000
+        except Exception as e:
+            app.logger.exception("Failed to resolve the requested course package")
+            return evaluation_response(
+                {"error": str(e)},
+                "package",
+                500,
+                retrieval_ms=retrieval_ms,
+            )
 
     if course_package_response:
+        package_eval_retrieved = course_package_response.pop("_eval_retrieved", [])
         response_body = {
             **course_package_response,
             "mode": mode,
@@ -708,7 +730,12 @@ def chat():
         }
         if greeting:
             response_body["greeting"] = greeting
-        return jsonify(response_body)
+        return evaluation_response(
+            response_body,
+            "package",
+            retrieved=package_eval_retrieved,
+            retrieval_ms=retrieval_ms,
+        )
 
     contextual_history = (
         conversation_history[-6:]
@@ -742,34 +769,80 @@ def chat():
         ]
     }
 
-    try:
-        results = collection.query(
-            query_texts=[retrieval_query],
-            n_results=5,
-            where=mode_filter,
-        )
-    except Exception:
-        results = collection.query(
-            query_texts=[retrieval_query],
-            n_results=5
-        )
+    if not no_retrieval:
+        retrieval_started = time.perf_counter()
+        try:
+            if EVAL_MODE:
+                results = collection.query(
+                    query_texts=[retrieval_query],
+                    n_results=5,
+                    where=mode_filter,
+                    include=["documents", "metadatas", "distances"],
+                )
+            else:
+                results = collection.query(
+                    query_texts=[retrieval_query],
+                    n_results=5,
+                    where=mode_filter,
+                )
+        except Exception:
+            if EVAL_MODE:
+                results = collection.query(
+                    query_texts=[retrieval_query],
+                    n_results=5,
+                    include=["documents", "metadatas", "distances"],
+                )
+            else:
+                results = collection.query(
+                    query_texts=[retrieval_query],
+                    n_results=5
+                )
+        retrieval_ms = (time.perf_counter() - retrieval_started) * 1000
 
-    context = "\n\n".join(results['documents'][0])
+    context = "\n\n".join(results['documents'][0]) if results else ""
 
     try:
-        answer = get_groq_response(safe_query, context, sanitized_history, mode=mode)
+        llm_started = time.perf_counter()
+        if EVAL_MODE:
+            answer, llm_metadata = get_groq_response(
+                safe_query,
+                context,
+                sanitized_history,
+                mode=mode,
+                model=model_used,
+                return_metadata=True,
+            )
+        else:
+            answer = get_groq_response(safe_query, context, sanitized_history, mode=mode)
+            llm_metadata = None
+        llm_ms = (time.perf_counter() - llm_started) * 1000
         response_body = {
             "answer": answer,
-            "sources": results['metadatas'][0],
+            "sources": results['metadatas'][0] if results else [],
             "mode": mode,
             "session_context": session_context,
         }
         if greeting:
             response_body["greeting"] = greeting
-        return jsonify(response_body)
+        return evaluation_response(
+            response_body,
+            "greeting" if greeting else "llm",
+            results=results,
+            retrieval_ms=retrieval_ms,
+            llm_ms=llm_ms,
+            llm_metadata=llm_metadata,
+        )
     except Exception as e:
         print(f"ERROR TERDETEKSI: {str(e)}")
-        return jsonify({"error": str(e)}), 500
+        llm_ms = (time.perf_counter() - llm_started) * 1000
+        return evaluation_response(
+            {"error": str(e)},
+            "greeting" if greeting else "llm",
+            500,
+            results=results,
+            retrieval_ms=retrieval_ms,
+            llm_ms=llm_ms,
+        )
 
 
 if __name__ == "__main__":

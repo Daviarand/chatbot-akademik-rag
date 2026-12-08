@@ -5,6 +5,7 @@ config.py
 
 # ChromaDB
 chroma_db/
+evaluation/runs/
 
 # Python
 __pycache__/
