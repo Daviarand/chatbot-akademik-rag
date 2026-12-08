@@ -2,7 +2,7 @@
 
 Dokumen ini mencatat perubahan arsitektur, kode, model, basis pengetahuan, dan fitur selama pengembangan chatbot layanan akademik Informatika UII. Log ini disusun berdasarkan dokumentasi teknis proyek, riwayat Git, serta perubahan kode yang terdapat pada repository.
 
-> **Aturan pemeliharaan:** Setiap perubahan baru pada kode, arsitektur, model, konfigurasi, knowledge base, fitur, atau pengujian wajib dicatat pada dokumen ini setelah perubahan tersebut diimplementasikan dan divalidasi.
+> **Aturan pemeliharaan dan handoff:** Setiap perubahan baru pada kode, arsitektur, model, konfigurasi, knowledge base, fitur, atau pengujian wajib dicatat setelah perubahan tersebut diimplementasikan dan divalidasi. Catatan baru harus menyebut tanggal, tujuan/alasan, file/komponen yang berubah, perilaku sebelum/sesudah yang relevan, perintah dan hasil validasi yang benar-benar dijalankan, snapshot/angka yang terukur, serta pekerjaan terbuka dan batasan. Bedakan dengan jelas fakta terverifikasi, rencana, asumsi, dan hal yang belum diuji. Jangan mencatat API key, token, kredensial, atau data pribadi. Gunakan bagian terbaru sebagai ringkasan handoff untuk pembaca/Claude; jangan menghapus catatan historis yang masih relevan.
 
 ## 1. Identitas Proyek
 
@@ -597,7 +597,10 @@ GROQ_MODEL=qwen/qwen3.8-27b
 | Koleksi ChromaDB lokal setelah rebuild 2026-11-30 | 667 vektor; `collection.configuration["hnsw"]["space"]` bernilai `cosine` |
 | Konfigurasi metrik pembuatan koleksi | Kode dan koleksi hasil rebuild menetapkan `cosine` |
 | Metadata `program_scope` koleksi lokal | Rebuild selesai; audit aturan kata utuh menemukan 0 record salah label `ip` |
-| Uji unit/regresi lokal | 18 tes lulus pada 2026-11-30; bukan uji ulang akurasi semua model |
+| Uji unit/regresi lokal | 39 tes lulus pada 2026-12-08; mencakup kode aplikasi dan toolkit evaluasi, bukan uji ulang akurasi semua model |
+| Toolkit evaluasi otomatis | Implementasi awal tersedia; validasi unit/CLI lulus, tetapi belum diuji end-to-end dengan server dan Groq nyata |
+| Dataset evaluasi dev/test | Belum diisi; kedua CSV masih template header-only |
+| Snapshot eksperimen final / tag `eval-freeze-v1` | Belum dibuat; menunggu dataset terkunci, pilot/verifikasi operasional, dan worktree yang ditinjau |
 | Confusion matrix setelah seluruh perubahan terbaru | Belum tersedia |
 | Pengujian kuantitatif 30 pertanyaan | Belum difinalkan |
 | Pengujian latensi 50 request | Belum difinalkan |
@@ -625,9 +628,172 @@ Penambahan frasa “Perbandingan Kinerja Tiga Model LLM” hanya disarankan jika
 |---|---|---|---|
 | 1 | Menetapkan judul dan fokus penelitian | Fokus kerja pengembangan chatbot dipilih; menunggu persetujuan pembimbing | Persetujuan judul; rumusan masalah dan tujuan yang cocok dengan eksperimen yang benar-benar akan dilakukan |
 | 2 | Menyelaraskan Bab 1–3 dengan kode | Belum dimulai | Model aktif, arsitektur, ingest, metrik, dataset, klaim, sitasi, daftar pustaka |
-| 3 | Membekukan eksperimen | Belum dimulai | Commit/versi kode, snapshot KB, prompt, model, konfigurasi Chroma, environment, tanggal uji |
+| 3 | Membekukan eksperimen | Persiapan alat evaluasi selesai; pembekuan menunggu set uji final dan worktree bersih | Commit/versi kode, snapshot KB, prompt, model, konfigurasi Chroma, environment, tanggal uji |
 | 4 | Menjalankan ulang evaluasi jawaban | Belum dimulai | 114 keputusan terlabel beserta jawaban mentah, sumber, dan alasan penilaian |
 | 5 | Evaluasi retrieval dan latensi | Belum dimulai | Ground truth dokumen relevan dan hasil pengukuran latensi yang berulang |
 | 6 | Menyusun Bab 4 dan paper | Belum dimulai | Tabel/gambar hasil final, analisis kesalahan, keterbatasan, dan angka konsisten |
 
 Tahapan berikutnya dikerjakan setelah tahap sebelumnya menghasilkan keputusan atau bukti yang diperlukan. Perubahan pada dokumen skripsi tidak dilakukan otomatis hanya dari usulan pada log ini; isi final perlu dikonfirmasi peneliti dan dosen pembimbing.
+
+## 14. Persiapan toolkit evaluasi final
+
+### 14.1 Tujuan dan batas ruang lingkup
+
+Pada 2026-12-06, toolkit evaluasi otomatis disiapkan berdasarkan rancangan eksperimen yang dibahas bersama pengguna. Tujuan implementasi ini adalah menyediakan pengukuran yang dapat ditelusuri untuk tiga model Groq, dua mode bahasa (Regular dan IP), jawaban mentah, jalur eksekusi, retrieval, serta latensi. Pembuatan toolkit **belum berarti eksperimen final telah dijalankan**: tidak ada request Groq, penilaian jawaban, atau hasil confusion matrix baru yang dihasilkan pada tahap ini.
+
+Keputusan peneliti pada 2026-12-08: **baseline tanpa retrieval tidak dijalankan dan tidak termasuk ruang lingkup eksperimen yang direncanakan saat ini**. Opsi teknis `no_retrieval` tetap ada di mode evaluasi untuk kemungkinan kebutuhan di masa depan, tetapi tidak dipakai dalam run dev/final kecuali peneliti mengubah keputusan secara eksplisit. Karena baseline tidak dilakukan, skripsi/paper tidak boleh mengklaim RAG lebih baik dibanding LLM tanpa retrieval. Jika baseline kelak dipertimbangkan, jalur privacy guard tetap aktif dan tidak menguji kemampuan LLM menolak pertanyaan pribadi; jalur paket deterministik juga harus dipisahkan dari perbandingan generasi LLM.
+
+### 14.2 Perubahan mode evaluasi di `app.py`
+
+Mode ini diaktifkan melalui environment `EVAL_MODE=1` saat proses Flask dimulai; setelah mengubah environment, server harus dimulai ulang. Di luar mode evaluasi, field request `model` dan `no_retrieval` diabaikan, pemilihan model tetap mengikuti `GROQ_MODEL`, dan bentuk JSON respons produksi tidak menambahkan `eval_meta`. Pengujian regresi membandingkan himpunan field respons produksi yang ada.
+
+Di dalam mode evaluasi:
+
+- Field request opsional `model` hanya menerima `qwen/qwen3.8-27b`, `openai/gpt-oss-20b`, atau `openai/gpt-oss-120b`. Field kosong memakai `GROQ_MODEL`; model default itu sendiri harus ada dalam allowlist.
+- Field request opsional `no_retrieval` harus boolean. Nilai `true` melewati semantic retrieval dan resolver paket deterministik sehingga pertanyaan yang diteruskan ke LLM menggunakan konteks kosong. Privacy guard rekam pribadi tetap aktif.
+- Respons mencatat `eval_meta.path` (`guard`, `package`, `greeting`, atau `llm`), `server_instance_id`, model yang benar-benar dipakai, dokumen retrieval beserta ID/metadata/distance, `retrieval_ms`, `llm_ms`, `total_server_ms`, penggunaan token jika tersedia, `finish_reason`, serta status baseline.
+- Jalur `guard` dan `package` tidak memanggil LLM; kolom waktu/model untuk jalur tersebut bukan ukuran kinerja generasi model.
+- Temperatur `0.2`, prompt, model embedding `paraphrase-multilingual-MiniLM-L12-v2`, dan jumlah retrieval `n_results=5` tidak diubah oleh mode evaluasi.
+
+### 14.3 File toolkit dan format data
+
+Semua file alat berada dalam `evaluation/`:
+
+| File | Fungsi dan status |
+|---|---|
+| `questions_dev.csv` | Template set pengembangan; saat catatan ini dibuat hanya berisi header. |
+| `questions_test.csv` | Template set final; saat catatan ini dibuat hanya berisi header. |
+| `common.py` | Validasi kolom/isi CSV, SHA-256 file KB, versi paket, konfigurasi koleksi, dan metadata run. |
+| `run_eval.py` | Pengacakan pertanyaan, penjadwalan model/mode, request HTTP, retry, resume, dan keluaran hasil. |
+| `check_leakage.py` | Membandingkan pertanyaan uji dengan pertanyaan yang dapat diekstrak dari dokumen Q&A terindeks. |
+| `make_label_sheet.py` | Membuat lembar penilaian tanpa nama model dan file pemetaan privat yang terpisah. |
+| `analyze.py` | Menghitung confusion matrix/metrik klasifikasi, ringkasan latensi, kegagalan, dan Cohen’s kappa. |
+| `README_EVAL.md` | Petunjuk operasi PowerShell, alur uji, pengamanan kunci, dan daftar pemeriksaan freeze. |
+| `__init__.py` | Menjadikan toolkit dapat diimpor sebagai package Python untuk test dan CLI. |
+
+Kedua CSV pertanyaan memakai kolom `id,set,category,expected_criteria,question_regular,question_ip`. `set` harus `dev` atau `test`; `category` harus `positive`, `negative_guard`, atau `negative_llm`. Setiap baris harus berisi ID unik, kriteria acuan, dan pertanyaan untuk kedua mode. Runner menolak CSV kosong atau baris yang tidak memenuhi skema; karena itu belum ada angka pengujian yang bisa dihitung sampai peneliti mengisi dan mengunci dataset.
+
+### 14.4 Protokol runner dan hasil yang disimpan
+
+Perintah pilot setelah CSV development diisi dan server lokal berjalan dalam mode evaluasi:
+
+```powershell
+.\.venv\Scripts\python.exe evaluation\run_eval.py --set dev
+```
+
+Perintah untuk set final setelah dataset dikunci:
+
+```powershell
+.\.venv\Scripts\python.exe evaluation\run_eval.py --set test
+```
+
+Runner memakai seed default `20261206`, mengacak urutan pertanyaan, menjalankan kedua mode dan ketiga model, dan menggeser urutan model antar kombinasi pertanyaan/mode. Setiap request mengirim `conversation_history=[]` dan `session_context={}` agar konteks percakapan sebelumnya tidak mencemari hasil. Untuk setiap pertanyaan ada enam kombinasi model-mode. Runner mengirim request ke server Flask lokal; menjalankannya akan memanggil Groq dan dapat memakai kuota/menimbulkan biaya.
+
+Pengukuran klien memakai `time.perf_counter()` di sekitar setiap `requests.post`. Waktu tunggu retry tidak dimasukkan; jumlah waktu request pada percobaan HTTP dijumlahkan. HTTP 429 dan 5xx diulang paling banyak dua kali secara default, `Retry-After` dihormati, dan kegagalan/status percobaan disimpan. Respons non-sukses juga dicatat, bukan diubah menjadi jawaban sukses. Hasil ditulis bertahap ke CSV dan JSONL.
+
+Warm-up: Flask memberi setiap proses `server_instance_id`; runner menyimpan daftar ID yang pernah diamati pada `evaluation/runs/server_instances.json` (folder `evaluation/runs/` diabaikan Git). Respons pertama yang **diamati runner** dari ID proses baru ditandai `warmup=True` dan disimpan, lalu dikeluarkan dari statistik latensi. Ini penanda operasional yang dapat dipakai lintas run, bukan jaminan bahwa request tersebut adalah request pertama yang pernah diterima server apabila ada traffic lain sebelum runner.
+
+Folder output per run dibuat di `evaluation/runs/<run-id>/` dan berisi:
+
+- `run_metadata.json`: timestamp, commit Git dan status dirty, file/hash KB serta hash agregat, jumlah dokumen dan konfigurasi Chroma, versi Python/paket, sistem operasi, model, seed, temperatur, `n_results`, dan opsi baseline.
+- `results.csv` dan `results.jsonl`: satu baris append-only per attempt dengan kunci job, nomor attempt, status akhir/detail, relasi retry, pertanyaan/kriteria, model/mode, status HTTP internal, retry count, penanda warm-up, durasi, jawaban mentah, panjang jawaban, token, sumber, metadata retrieval, respons JSON, dan error.
+
+Job kini diidentifikasi dengan `(run_id, question_id, mode, model)`. Setiap attempt disimpan sebagai baris append-only dengan `attempt_no`, `status` akhir `success|failed`, detail status/error, `rerun`, dan `supersedes`. Resume biasa melewati job yang sudah success; jika ada job gagal, runner melaporkan jumlahnya dan berhenti sebelum mengirim request baru. `--retry-failed` menjadwalkan kembali job terakhir berstatus failed yang belum pernah memiliki baris success; attempt baru menambah nomor attempt dan menunjuk record gagal yang digantikannya. Baris sebelumnya tidak dihapus atau ditimpa. Attempt yang tetap gagal tetap tercatat dan membutuhkan `--retry-failed` eksplisit pada eksekusi berikutnya. Job yang sudah memiliki success tidak dijalankan lagi.
+
+Untuk CSV hasil dari skema sebelumnya, runner melakukan migrasi kolom secara atomik dengan mempertahankan semua baris lama, mengisi detail status, dan memberikan nomor attempt per job; migrasi tidak menghapus riwayat. File hasil JSONL lama dapat tetap memiliki struktur record lama, sedangkan semua baris yang ditambahkan setelah perubahan ini memuat metadata attempt baru. ID run bergantung pada hash source/dataset/config; perubahan kode runner mengubah ID run sehingga hasil dari snapshot kode berbeda tidak boleh dianggap run yang sama atau dicampurkan.
+
+### 14.5 Pemeriksaan kemiripan, penilaian buta, dan analisis
+
+Periksa kemiripan set final terhadap pertanyaan yang diekstrak dari Q&A terindeks sebelum memanggil model:
+
+```powershell
+.\.venv\Scripts\python.exe evaluation\check_leakage.py --set test --threshold 0.90
+```
+
+Skrip memakai model embedding yang sama, normalisasi embedding, dan cosine similarity; pasangan pada/di atas ambang adalah **flag untuk tinjauan manusia**, bukan bukti otomatis kebocoran. Skrip hanya dapat menilai pertanyaan yang berhasil diekstrak dari format dokumen Q&A. Keputusan atas pasangan yang ditandai perlu dicatat sebelum dataset dikunci.
+
+Setelah run selesai, buat lembar label:
+
+```powershell
+.\.venv\Scripts\python.exe evaluation\make_label_sheet.py --results evaluation\runs\<run-id>\results.csv
+```
+
+File `label_sheet.csv` mengacak urutan baris dan menyembunyikan model; file `private_label_key.csv` memetakan baris buta ke model dan harus disimpan terpisah sampai penilaian selesai. Pertanyaan, kategori, kriteria acuan, dan jawaban tetap terlihat untuk membantu penilai menerapkan rubrik yang sama. Penilai mengisi `reviewer1_label` dan, bila ada, `reviewer2_label` dengan `Correct`/`Incorrect`.
+
+Analisis dijalankan setelah label lengkap:
+
+```powershell
+.\.venv\Scripts\python.exe evaluation\analyze.py `
+  --results evaluation\runs\<run-id>\results.csv `
+  --labels evaluation\runs\<run-id>\label_sheet.csv `
+  --key evaluation\runs\<run-id>\private_label_key.csv `
+  --run-id <run-id>
+```
+
+Analisis terlebih dahulu memilih baris terakhir per job `(run_id, question_id, mode, model)`, lalu menghitung TP/FN pada pertanyaan positif, TN/FP pada pertanyaan negatif, serta akurasi, recall, spesifisitas, dan presisi per model-mode. Negatif `negative_guard` dan `negative_llm` memiliki baris terpisah selain ringkasan gabungan. Label penilai pertama menjadi label utama confusion matrix; Cohen’s kappa dihitung dari pasangan label kedua penilai yang sama-sama terisi. Statistik latensi hanya memakai request sukses, bukan warm-up, dengan path LLM/greeting dan `llm_ms` tersedia; jalur guard/package dikecualikan. Latensi `rerun=True` dipisahkan dari pengukuran utama (`rerun=False`) karena retry manual terjadi pada waktu lain dan tidak mengikuti urutan model bergantian. Ringkasan tiap kelompok mencakup n, median, P90, minimum, maksimum, panjang jawaban, percobaan HTTP 429, percobaan gagal, dan job gagal. Keluaran berupa `confusion_metrics.csv`, `latency_summary.csv`, dan `analysis.md`.
+
+### 14.6 Validasi yang benar-benar dilakukan dan snapshot inspeksi
+
+Pada 2026-12-06, validasi lokal berikut selesai:
+
+- `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`: **39 tes lulus pada 2026-12-08**. Enam tes baru memverifikasi kegagalan yang dicoba ulang dan berhasil, kegagalan yang tetap tersimpan, tidak menjadwalkan job success dua kali, migrasi CSV lama tanpa kehilangan baris gagal, analisis attempt terakhir per job, serta pemisahan statistik latensi rerun.
+- `.\.venv\Scripts\python.exe -m py_compile ...`: kompilasi modul aplikasi, toolkit, dan test berhasil.
+- `git diff --check`: berhasil.
+- Perintah `--help` untuk `run_eval.py`, `check_leakage.py`, `make_label_sheet.py`, dan `analyze.py`: berhasil.
+- Pylance: tidak melaporkan diagnostic pada file Python yang diperiksa.
+- Uji metadata snapshot tanpa request Groq: berhasil membaca konfigurasi Chroma dan menserialisasi metadata konfigurasi.
+
+Inspeksi lingkungan lokal yang sama mencatat:
+
+| Properti | Nilai saat inspeksi (bukan hasil eksperimen final) |
+|---|---|
+| Commit HEAD | `967990b895445a0d2ea9afe49f1294fd8d2affd8` |
+| Status worktree | Dirty; setidaknya ada perubahan yang belum di-commit. `ingest.py` sudah dirty sebelum pekerjaan toolkit ini dan tidak boleh dianggap sebagai perubahan yang dibuat oleh bagian evaluasi ini. |
+| File JSON dalam `KnowledgeBase` | 12 |
+| SHA-256 agregat file KB | `3173c1f34d0cfa7567a60689664880926be88dfada6827faa83f7f1f2325398f` |
+| Jumlah dokumen koleksi `akademik_uii` | 667 |
+| Jarak Chroma | `hnsw:space=cosine` |
+| Python | 3.11.9 |
+| ChromaDB | 1.5.9 |
+| sentence-transformers | 6.1.0 |
+| OS | Windows 10, build `10.0.26300` |
+
+Hash KB adalah hash agregat yang dibuat dari path relatif dan SHA-256 tiap file JSON, bukan hash dari satu berkas KB gabungan. Metadata tersebut diperiksa pada worktree dirty dan tidak membekukan source, pertanyaan, atau eksperimen. `run_metadata.json` final hanya akan dibuat saat runner benar-benar dijalankan; tidak ada file metadata run final pada tahap persiapan ini.
+
+### 14.7 Status, hal yang belum dilakukan, dan prasyarat berikut
+
+- Kedua file pertanyaan tetap kosong selain header; belum disepakati/dimasukkan set development maupun test final.
+- Belum dilakukan tinjauan leakage pada pertanyaan aktual, pilot request ke Groq, penilaian manual/buta, atau penghitungan hasil final. Baseline tanpa retrieval tidak dilakukan sesuai keputusan peneliti pada 2026-12-08.
+- Belum dilakukan validasi end-to-end runner dengan server Flask hidup dan respons Groq nyata; seluruh tes menggunakan unit test/mock untuk perilaku terkait.
+- Kebijakan resume/retry gagal sudah diperbaiki dan divalidasi dengan unit test. Belum dilakukan uji end-to-end runner dengan server Flask/Groq nyata.
+- Worktree tidak bersih. `app.py`, `.gitignore`, `LOG_PERUBAHAN.md`, dan file toolkit/test terkait memiliki perubahan; `ingest.py` memiliki perubahan yang sudah ada sebelumnya dan perlu ditinjau/ditangani eksplisit sebelum snapshot.
+- Tidak ada API key yang dicatat; tidak ada request Groq, commit, atau tag `eval-freeze-v1` yang dibuat.
+
+Urutan aman berikutnya: (1) tinjau perubahan worktree dan putuskan penanganan perubahan `ingest.py`; (2) susun, tinjau, dan kunci pertanyaan serta kriteria acuan secara independen sebelum model menjawab; (3) jalankan pemeriksaan leakage dan dokumentasikan setiap flag; (4) jalankan pilot hanya pada set development dan verifikasi alur append/resume termasuk `--retry-failed`; (5) periksa hasil/log dan metadata; (6) setelah persetujuan pengguna, jalankan set final satu kali dengan penanganan kegagalan yang telah diuji; (7) lakukan penilaian dan analisis; (8) baru bersihkan/commit file yang memang termasuk snapshot dan buat tag freeze. Jangan menambah alias KB hanya karena pertanyaan test gagal; bug nyata harus dilaporkan, diperbaiki transparan, dan dievaluasi sebagai snapshot baru.
+
+### 14.8 Handoff log diperiksa pada 2026-12-07
+
+Atas permintaan peneliti, `LOG_PERUBAHAN.md` ditinjau sebelum dibagikan kepada Claude dan bagian ini diperluas menjadi ringkasan teknis yang dapat dibaca tanpa mengandalkan percakapan sebelumnya. Pembaruan dokumentasi ini menjelaskan konfigurasi dan perilaku mode evaluasi, file/kolom dataset, perintah operasional, isi keluaran, metode metrik, nilai inspeksi snapshot, hasil validasi yang sudah ada, serta kondisi dan risiko yang masih terbuka. Pencatatan ini tidak mengubah implementasi atau dataset, tidak menjalankan request API, dan tidak mengubah status freeze. Validasi dokumentasi pada tanggal ini: `git diff --check -- LOG_PERUBAHAN.md` berhasil; hasil 33 tes yang disebutkan di atas berasal dari validasi kode pada 2026-12-06, bukan dijalankan ulang pada pembaruan dokumentasi ini.
+
+### 14.9 Perbaikan resume dan retry job evaluasi (2026-12-08)
+
+Atas permintaan pengguna, kebijakan pemulihan job gagal diperbaiki hanya pada `evaluation/run_eval.py` dan `evaluation/analyze.py`; dokumentasi operasi diperbarui pada `evaluation/README_EVAL.md`, dan test ditambahkan pada `tests/test_evaluation_tools.py`. Tidak ada perubahan pada `app.py`, dataset CSV, KnowledgeBase, ChromaDB, ingest, atau prompt. Tidak ada commit/tag dibuat dan tidak ada request Groq.
+
+Perilaku hasil dan job:
+
+1. Kunci job eksplisit adalah `(run_id, question_id, mode, model)`. `record_id` tiap attempt kini unik berdasarkan identitas job dan `attempt_no`.
+2. Setiap baris baru mencatat `attempt_no`, `rerun`, `supersedes`, `status` final (`success` atau `failed`), serta `status_detail` yang menyimpan kelas kegagalan seperti `http_error`, `request_error`, `missing_eval_meta`, atau `api_error`. Informasi HTTP, error, status internal retry dan jawaban tetap dicatat.
+3. Riwayat ditambahkan, bukan ditimpa: percobaan gagal sebelumnya tetap ada di CSV/JSONL. Retry gagal menghasilkan attempt number berikutnya dan `supersedes` berisi `record_id` baris gagal tepat sebelumnya. Kegagalan berikutnya tetap dipertahankan dan dapat dicoba lagi dengan flag yang sama.
+4. Resume normal melewati job yang memiliki baris success. Bila histori berisi job yang terakhir gagal tanpa baris success, runner melaporkan jumlahnya dan berhenti sebelum mengirim request lain; pengguna harus menyertakan `--retry-failed`. Flag tersebut menjadwalkan ulang job gagal tanpa mengulang job yang sudah success. Job baru yang belum pernah dicoba tetap dapat dijalankan untuk melanjutkan run yang terputus.
+5. CSV hasil dari skema lama dimigrasikan secara atomik: data lama dipertahankan, status non-`success` dipetakan menjadi status akhir `failed`, nilai aslinya disimpan di `status_detail`, dan `attempt_no` dilengkapi. Migrasi diuji khusus agar baris gagal lama tidak hilang. File JSONL historis tidak ditulis ulang; baris JSONL baru mengikuti skema attempt terbaru.
+6. `analyze.py` memakai baris terakhir dalam file untuk setiap kunci job sebelum menghitung confusion matrix dan latensi, sehingga attempt lama tidak dihitung ulang sebagai hasil final. Laporan latensi memiliki grup `main` (`rerun=False`) dan `rerun` (`rerun=True`) terpisah; rerun tidak dipool ke statistik utama karena dilakukan pada waktu berbeda dan tidak mengikuti urutan model bergantian.
+
+Validasi 2026-12-08: `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` menghasilkan **39 tes lulus**. Tes baru mencakup: attempt gagal lalu retry sukses, retry yang masih gagal dan tetap tercatat, keberhasilan tidak dijadwalkan ulang, migrasi CSV gagal tanpa kehilangan baris, analisis memakai attempt terakhir, serta statistik latensi rerun terpisah. `py_compile` untuk `evaluation/run_eval.py`, `evaluation/analyze.py`, dan `tests/test_evaluation_tools.py` berhasil; `git diff --check` berhasil; Pylance tidak melaporkan diagnostic untuk tiga file tersebut. Validasi ini memakai mock/unit test; tidak ada panggilan API eksternal.
+
+Catatan batas versi: `run_id` mencakup hash sumber, dataset, seed, model, baseline, dan base URL. Karena implementasi berubah, run yang berasal dari snapshot kode sebelumnya memiliki ID berbeda dan tidak boleh dicampur/dianggap kelanjutan run baru. Migrasi skema CSV mempertahankan berkas lama bila dipakai pada output yang sesuai, tetapi tidak meniadakan perbedaan identitas snapshot. Sebelum uji final tetap diperlukan pengisian dan penguncian pertanyaan, leakage review, serta pilot operasional; tidak dibuat commit atau tag freeze dalam perubahan ini.
+
+### 14.10 Keputusan ruang lingkup: baseline tanpa retrieval tidak dijalankan (2026-12-08)
+
+Peneliti memutuskan tidak menjalankan eksperimen baseline tanpa retrieval. Dengan demikian, run evaluasi yang direncanakan hanya memakai pipeline RAG pada variasi model/mode yang telah ditetapkan; tidak ada run terpisah yang mengirim konteks kosong untuk membandingkan LLM murni. Implementasi `no_retrieval` yang sudah tersedia tidak dihapus karena perubahan ini hanya keputusan metodologis, tetapi flag `--no-retrieval` tidak digunakan untuk hasil penelitian ini tanpa keputusan baru dari peneliti.
+
+Implikasi penulisan: jangan membuat klaim bahwa RAG meningkatkan akurasi/kualitas dibandingkan LLM tanpa retrieval, karena perbandingan tersebut tidak diuji. Catatan ini hanya merekam keputusan; tidak ada perubahan kode, data, KB, hasil eksperimen, commit, atau tag. `git diff --check` pada pembaruan log berhasil.
